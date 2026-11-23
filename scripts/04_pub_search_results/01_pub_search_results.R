@@ -895,6 +895,10 @@ results_clean <- extractions_filtered_enriched_cleaned_google |>
 error_logs |> 
   write_csv(here("data", "processed", paste0("error_logs_", today(), ".csv")))
 
+########## results_clean was further processed to prepare 
+# for further manual reviews and standardization with clean_pubsearch_data.R
+# that produced 2026-10-09_CORRECTED-iv3-pubsearch.csv
+
 results_clean <- read_csv(here("data", "processed", "results_clean_2026-06-24.csv"))
   
 extractions_filtered_enriched |> 
