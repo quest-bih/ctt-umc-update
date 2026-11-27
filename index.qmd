@@ -81,6 +81,187 @@ library(flextable)
 library(glue)
 library(webshot)
 library(skimr)
+library(DescTools)
+
+# calculate and report wilson CI for a given numerator and
+# denominator
+report_wilson_ci <- function(tib = NULL, num, denom, conf.level = 0.95, modified = FALSE, as_perc = FALSE) {
+  
+  if (is.null(tib)) {
+    wilson_tib <- DescTools::BinomCI(num, denom, 
+                     conf.level = conf.level, method = c("wilson", "modified wilson"))
+  } else {
+    wilson_tib <- DescTools::BinomCI(tib$n, tib$total, 
+                     conf.level = conf.level, method = c("wilson", "modified wilson"))
+  }
+  
+  
+
+  if (modified == FALSE) {
+    result <- wilson_tib[1,]
+  } else {
+    result <- wilson_tib[2,]
+  }
+  
+  result <- result |>
+    map_dbl(\(x) round(x, 2)) |> 
+    as.list()
+  if (as_perc == TRUE) {
+    ci_output <- glue("{result$est * 100}% (95%CI {result$lwr.ci * 100}, {result$upr.ci * 100})")
+  } else {
+    ci_output <- glue("{result$est} (95%CI {result$lwr.ci}, {result$upr.ci})")
+  }
+  ci_output
+}
+
+# report_wilson_ci(num = 20, denom = 400, as_perc = TRUE)
+
+analysis_results <- read_csv(here("data", "processed", "analysis_results.csv"))
+iv2_comparator <- read_csv(here("data", "processed", "iv2_comparator.csv"))
+### TODO: use comparator instead of analysis_results, for better comparison
+index_regs <- iv2_comparator |> 
+  filter(is_index_reg == TRUE)
+
+# extract numerator and denominator for a given variable
+get_num_denom_prop <- function(tib, col) {
+  tib |> 
+    count({{col}}) |> 
+    mutate(total = sum(n), prop = n/total) |> 
+    filter({{col}} == TRUE) |> 
+    select(n, total, prop)
+}
+
+# sumres reporting at 1 year
+sumres_1y <- index_regs |> 
+  get_num_denom_prop(has_summary_results_1y) 
+# sumres reporting at 2 years
+sumres_2y <- index_regs |> 
+  get_num_denom_prop(has_summary_results_2y) 
+# sumres reporting at 5 years
+sumres_5y <- index_regs |>
+  # filter for followup first
+  filter(has_followup_sumres_5y == TRUE) |> 
+  get_num_denom_prop(has_summary_results_5y) 
+
+# sumres reporting at followup (overall)
+sumres_at_followup <- index_regs |> 
+  get_num_denom_prop(has_sumres)
+
+# pub reporting at 2 years
+pubs_2y <- index_regs |> 
+  get_num_denom_prop(has_publication_2y) 
+# pub reporting at 5 years
+pubs_5y <- index_regs |> 
+  # filter for followup first
+  filter(has_followup_pub_5y) |> 
+  get_num_denom_prop(has_publication_5y) 
+
+any_2y <- index_regs |> 
+  mutate(has_any = has_summary_results_2y |
+           has_publication_2y) |> 
+  get_num_denom_prop(has_any)
+
+any_5y <- index_regs |> 
+  filter(has_followup_pub_5y & has_followup_sumres_5y) |> 
+  mutate(has_any = has_summary_results_5y |
+           has_publication_5y) |> 
+  get_num_denom_prop(has_any)
+
+# pub reporting at followup (overall)
+pubs_at_followup <- index_regs |> 
+  get_num_denom_prop(has_pub)
+
+
+## comparison with iv1 and iv2
+iv_old <- read_csv(here("data", "processed",
+                        "iv1_2_clean.csv"))
+
+iv1 <- iv_old |> 
+  filter(iv_version == 1, 
+         between(completion_year, 2009, 2013)) |> 
+   select(id, contains("has_followup"),
+         contains("is_sumres"),
+         contains("has_"), everything())
+iv2 <- iv_old |> 
+    filter(iv_version == 2, 
+         between(completion_year, 2014, 2017)) |> 
+  select(id, contains("has_followup"),
+         contains("is_sumres"),
+         contains("has_"), everything())
+
+iv_old_none <- iv_old |> 
+  filter(!id %in% c(iv1$id, iv2$id))
+
+### 11 TRNS on Dashboard but neither iv1 nor iv2!
+
+sumres_2y_iv1 <- iv1 |> 
+  get_num_denom_prop(is_summary_results_2y)
+sumres_2y_iv2 <- iv2 |> 
+  get_num_denom_prop(is_summary_results_2y)
+pubs_2y_iv1 <- iv1 |> 
+  get_num_denom_prop(is_publication_2y)
+pubs_2y_iv2 <- iv2 |> 
+  get_num_denom_prop(is_publication_2y)
+# either route
+any_2y_iv1 <- iv1 |> 
+  get_num_denom_prop(is_any_pub_2y)
+any_2y_iv2 <- iv2 |> 
+  get_num_denom_prop(is_any_pub_2y)
+  
+  
+sumres_5y_iv1 <- iv1 |>
+  filter(has_followup_5y_sumres == TRUE,
+         registry == "DRKS") |> 
+  get_num_denom_prop(is_summary_results_5y)
+sumres_5y_iv2 <- iv2 |> 
+  filter(has_followup_5y_sumres == TRUE) |>
+  get_num_denom_prop(is_summary_results_5y)
+pubs_5y_iv1 <- iv1 |> 
+  filter(has_followup_5y_pub) |> 
+  get_num_denom_prop(is_publication_5y)
+pubs_5y_iv2 <- iv2 |> 
+  filter(has_followup_5y_pub) |> 
+  get_num_denom_prop(is_publication_5y)
+# either route
+any_5y_iv1 <- iv1 |> 
+  filter(has_followup_5y_pub & has_followup_5y_sumres) |>
+  get_num_denom_prop(is_any_pub_5y)
+any_5y_iv2 <- iv2 |> 
+  filter(has_followup_5y_pub & has_followup_5y_sumres) |>
+  get_num_denom_prop(is_any_pub_5y)
+
+
+timeline <- tibble(sumres_2y = c(sumres_2y_iv1$prop,
+                                 sumres_2y_iv2$prop,
+                                 sumres_2y$prop),
+                   sumres_5y = c(sumres_5y_iv1$prop, sumres_5y_iv2$prop, sumres_5y$prop),
+                   pubs_2y = c(pubs_2y_iv1$prop,
+                               pubs_2y_iv2$prop,
+                               pubs_2y$prop),
+                   pubs_5y = c(pubs_5y_iv1$prop,
+                               pubs_5y_iv2$prop,
+                               pubs_5y$prop),
+                   any_2y = c(any_2y_iv1$prop,
+                              any_2y_iv2$prop,
+                              any_2y$prop),
+                   any_5y = c(any_5y_iv1$prop,
+                              any_5y_iv2$prop,
+                              any_5y$prop),
+                   iv_version = c("iv1", "iv2", "iv3")) |> 
+  pivot_longer(-iv_version, names_to = "route",
+               values_to = "prop")
+
+timeline |> 
+  ggplot(aes(iv_version, prop, group = route,
+             color = route)) +
+  geom_line() +
+  ggrepel::geom_text_repel(aes(color = route, label = route),
+                           direction = "y",
+    hjust = 0,
+    box.padding = .4) +
+  scale_color_viridis_d(guide = "none") +
+  theme_minimal()
+
 ```
 
 ## Key messages {.unnumbered}
@@ -155,7 +336,6 @@ At the **Cochrane Review level**, we examined how CTRPs impacted the *overall* r
 At the **meta-analysis level**, we assessed the extent to which CTRPs contributed to quantitative syntheses. Specifically, we focused on the meta-analysis/es on the primary outcome(s) of the Cochrane Review by examining (i) the individual weight assigned to the CTRP in the meta-analysis about the primary outcome(s), and (ii) the quality or risk of bias of the CTRP (if an outcome-specific risk of bias assessment is available).
 
 ## Results
-
 
 ## Discussion
 

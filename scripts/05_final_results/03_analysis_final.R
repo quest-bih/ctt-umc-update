@@ -5,12 +5,12 @@ library(progressr)
 library(janitor)
 library(openalexR)
 library(readxl)
-### rerun everything to pubsearch to test refactoring!!!!
+
 plan(multisession)
 handlers(global = TRUE)
 
 source(here("scripts", "utils.R"))
-### Missing many trials, expecting 2135
+
 combined_data_filtered <- read_csv(here("data", "processed", "harmonized_data_filtered_after_pub_search.csv"))
 
 crossreg_ids <- combined_data_filtered |> 
@@ -21,7 +21,7 @@ missed_pubs <- read_csv(here("data", "manual", "2026-10-07_iv3-second-review-enr
   filter(review == TRUE) |> 
   select(trial_id, crossreg_id, earliest_pub_matches_reg, earliest_pub_has_doi, earliest_pub_doi)
 
-resolution <- read_csv(here("data", "processed", "results_corrected_2026-10-27.csv")) |>
+resolution <- read_csv(here("data", "processed", "results_corrected_2026-11-20.csv")) |>
   filter(trial_id %in% combined_data_filtered$trial_id) |>
   rows_upsert(missed_pubs, by = c("trial_id", "crossreg_id")) |> 
   mutate(results_search_end_date = as.Date(timestamp)) |> 
@@ -35,7 +35,7 @@ resolution <- read_csv(here("data", "processed", "results_corrected_2026-10-27.c
 drks_processed <- read_csv(here("data", "processed", "DRKS_sample.csv"))
 ctgov_processed <- readRDS(here("data", "processed", "ctgov_processed.rds"))
 euctr_processed <- readRDS(here("data", "processed", "euctr_processed.rds"))
-# euctr_sponsors_raw <- read_csv(here("data", "raw", ""))
+
 updated_sumres_2026 <- read_csv(here("data", "processed", "updated_sumres_2026.csv"))
 drks_sumres <- read_csv(here("data", "manual", "2026-10-14_iv3-drks-sumres.csv")) |> 
   mutate(trial_id,
@@ -46,7 +46,6 @@ drks_sumres <- read_csv(here("data", "manual", "2026-10-14_iv3-drks-sumres.csv")
 # These would need to be updated with every registry update
 # dates for sumres update:
 aact_query_date <- "2026-06-06" 
-# drks_query_date <- "2025-05-13"
 euctr_query_date <- "2026-06-06"
 drks_manual_sumres_date <- "2026-10-11"
 
@@ -115,6 +114,7 @@ doi_dates_no_dupes <- doi_dates_dupes |>
   select(-dupe_count) |> 
   filter(version == "publishedVersion",
          host_organization_name != "National Institutes of Health",
+         source_display_name != "VBN Forskningsportal (Aalborg Universitet)",
          # when there are dupes, the latest date was always the correct one
          # and duplicates were several years earlier
          year_diff == 0 | earliest_year != publication_year) |> 
@@ -141,8 +141,7 @@ missing_dates <- pub_info_clean |>
          is.na(review_has_pub) | review_has_pub == TRUE)
 
 nrow(missing_dates)
-# 
-# 
+
 missing_dates |>
   pull(earliest_pub_doi)
 # 
@@ -168,18 +167,14 @@ pub_pmids <- pub_info_clean |>
 #   mutate(earliest_pub_pmid = str_remove(ids, "https://pubmed.ncbi.nlm.nih.gov/") |>
 #            as.numeric()) |>
 #   select(-ids, earliest_pub_date = publication_date)
-
+# the previous code describes how the date was fetched, but since
+# just single date, decided to add manually here instead:
 pmid_dates_clean <- tibble(
   earliest_pub_date = ymd("2022-11-15"), 
   earliest_pub_pmid = pub_pmids
 )
 
-### what is added and what is overwritten here?
-# need the full table with all pub_info for all pubs!
-
 pub_info_enriched <- pub_info_clean |>
-  # filter(!is.na(earliest_pub_doi) | !is.na(earliest_pub_pmid) |
-  #          !is.na(earliest_pub_date) | review_has_pub == FALSE) |> 
   rows_upsert(doi_dates_deduped |> 
                 filter(earliest_pub_doi %in% pub_info_clean$earliest_pub_doi), by = "earliest_pub_doi") |> 
   rows_upsert(pmid_dates_clean, by = "earliest_pub_pmid")
@@ -468,31 +463,29 @@ analysis_results <- combined_data_enriched |>
 analysis_results |> 
   write_csv(here("data", "processed", "analysis_results.csv"))
 
-## check that the status was harmonized!
-combined_data_enriched |>
+analysis_results |> 
   count(is_sumres_manual,
         is_sumres,
         registry)
 
 #### missing summary_results_date (could not be determined)
-combined_data_enriched |>
+analysis_results |>
   filter(is_sumres_manual == TRUE,
          is.na(summary_results_date)) |>
   pull(trial_id)
 
-combined_data_enriched |> count(registry)
-combined_data_enriched |> count(primary_sponsor)
+analysis_results |> count(registry)
+analysis_results |> count(primary_sponsor)
 
 ### calculate cross-reg level parameters has_
 
 
 ### ensure that there are no missing is_sumres_combined
-qa_na_is_sumres <- combined_data_enriched |>
+qa_na_is_sumres <- analysis_results |>
   filter(is.na(is_sumres_combined))
 
 ### trial level results
-
-combined_data_trial_level <- combined_data_enriched |> 
+combined_data_trial_level <- analysis_results |> 
   filter(is_index_reg == TRUE) |> 
   mutate(across(contains("days_cd_to_"),
                 \(x) if_else(is.infinite(x),
@@ -515,170 +508,126 @@ combined_data_enriched |>
 # Time to reported results: We will calculate median time (and interquartile range) from trial completion to the reporting of summary results or results publication, whichever occurred first, taking into account differential follow-up. This will also be illustrated with Kaplan-Meier curves.
 # We will also repeat this illustration separating publications and summary results. For unpublished trials, we will censor the timeline at the latest date that searches were performed for that trial. 
 
-visualize_iv_km <- function(trials) {
-  tidycmprsk::cuminc(survival::Surv(days_cd_to_result_censored, as.factor(has_results)) ~ 1, trials) |>
-    ggsurvfit::ggcuminc() +
-    ggsurvfit::add_censor_mark() +
-    ggsurvfit::add_confidence_interval() +
-    ggsurvfit::add_quantile(linetype = 5) +
-    ggplot2::annotate("label", x = 10, y = 0.5, label = "50%", fill = "white") +
-    ggsurvfit::add_quantile(0.2, linetype = 5) +
-    ggsurvfit::add_quantile(x = 365, linetype = 3) +
-    ggplot2::annotate("label", x = 10, y = 0.2, label = "20%", fill = "white") +
-    ggplot2::annotate("label", x = 365, y = 0, label = "1 year", fill = "white") +
-    
-    ggsurvfit::add_quantile(x = 2*365, linetype = 3) +
-    ggplot2::annotate("label", x = 2*365, y = 0, label = "2 years", fill = "white") +
-    
-    ggsurvfit::add_quantile(x = 5*365, linetype = 3) +
-    ggplot2::annotate("label", x = 5*365, y = 0, label = "5 years", fill = "white") +
-    
-    ggsurvfit::add_risktable(risktable_stats = c("cum.event", "n.risk", "cum.censor")) +
-    ggsurvfit::scale_ggsurvfit(
-      x_scales=list(
-        breaks = scales::breaks_width(200),
-        expand = c(0.023, 0) # Create space for x axis text
-      ),
-      y_scales = list(limits = c(0, 1))
-    ) +
-    labs(x = "Time in days")
-}
-
-# combined_data_trial_level |> select(contains("results_search_end_date"))
-km_pub <- combined_data_trial_level |> 
-  mutate(days_cd_to_result_censored = if_else(
-    has_pub & earliest_pub_date <= cluster_results_search_end_date,
-    days_cd_to_publication,
-    results_followup_pub
-  ),
-  days_cd_to_result_censored = if_else(days_cd_to_result_censored < 0,
-                                       0, days_cd_to_result_censored),
-         has_results = has_pub) |> 
-  select(trial_id, crossreg_id, 
-         has_pub,
-         contains("days_cd"), contains("followup"),
-         contains("has_sum"), contains("has_pub"),
-         earliest_pub_date,
-         cluster_completion_date, summary_results_date, cluster_results_search_end_date,
-         everything())
-
-km_pub |> count(is.na(days_cd_to_result_censored),
-                has_pub)
+# visualize_iv_km <- function(trials) {
+#   tidycmprsk::cuminc(survival::Surv(days_cd_to_result_censored, as.factor(has_results)) ~ 1, trials) |>
+#     ggsurvfit::ggcuminc() +
+#     ggsurvfit::add_censor_mark() +
+#     ggsurvfit::add_confidence_interval() +
+#     ggsurvfit::add_quantile(linetype = 5) +
+#     ggplot2::annotate("label", x = 10, y = 0.5, label = "50%", fill = "white") +
+#     ggsurvfit::add_quantile(0.2, linetype = 5) +
+#     ggsurvfit::add_quantile(x = 365, linetype = 3) +
+#     ggplot2::annotate("label", x = 10, y = 0.2, label = "20%", fill = "white") +
+#     ggplot2::annotate("label", x = 365, y = 0, label = "1 year", fill = "white") +
+#     
+#     ggsurvfit::add_quantile(x = 2*365, linetype = 3) +
+#     ggplot2::annotate("label", x = 2*365, y = 0, label = "2 years", fill = "white") +
+#     
+#     ggsurvfit::add_quantile(x = 5*365, linetype = 3) +
+#     ggplot2::annotate("label", x = 5*365, y = 0, label = "5 years", fill = "white") +
+#     
+#     ggsurvfit::add_risktable(risktable_stats = c("cum.event", "n.risk", "cum.censor")) +
+#     ggsurvfit::scale_ggsurvfit(
+#       x_scales=list(
+#         breaks = scales::breaks_width(200),
+#         expand = c(0.023, 0) # Create space for x axis text
+#       ),
+#       y_scales = list(limits = c(0, 1))
+#     ) +
+#     labs(x = "Time in days")
+# }
+# 
+# # combined_data_trial_level |> select(contains("results_search_end_date"))
+# km_pub <- combined_data_trial_level |> 
+#   mutate(days_cd_to_result_censored = if_else(
+#     has_pub & earliest_pub_date <= cluster_results_search_end_date,
+#     days_cd_to_publication,
+#     results_followup_pub
+#   ),
+#   days_cd_to_result_censored = if_else(days_cd_to_result_censored < 0,
+#                                        0, days_cd_to_result_censored),
+#          has_results = has_pub) |> 
+#   select(trial_id, crossreg_id, 
+#          has_pub,
+#          contains("days_cd"), contains("followup"),
+#          contains("has_sum"), contains("has_pub"),
+#          earliest_pub_date,
+#          cluster_completion_date, summary_results_date, cluster_results_search_end_date,
+#          everything())
+# 
+# km_pub |> count(is.na(days_cd_to_result_censored),
+#                 has_pub)
+# # km_pub |> 
+# #   filter(is.na(days_cd_to_result_censored),
+# #          has_pub == FALSE) |> 
+# #   pull(trial_id)
+# 
 # km_pub |> 
-#   filter(is.na(days_cd_to_result_censored),
-#          has_pub == FALSE) |> 
-#   pull(trial_id)
-
-qa_km |> 
-  count(has_pub, review_has_pub)
-
-km_pub |> 
-  # filter(status %in% c("Completed", "Ongoing")) |> 
-  visualize_iv_km() 
-
-# prop no results
-km_pub |> 
-  count(has_results) |> 
-  mutate(prop = n / sum(n))
-
-
-km_sumres <- combined_data_trial_level |> 
-  mutate(
-    days_cd_to_result_censored = if_else(
-    has_sumres, days_cd_to_cluster_summary,
-    results_followup_sumres
-  ),
-  days_cd_to_result_censored = if_else(days_cd_to_result_censored < 0,
-                                       0, days_cd_to_result_censored),
-         has_results = has_sumres
-  ) |> 
-  select(trial_id, crossreg_id,
-         contains("followup"),
-         is_sumres_manual,
-         contains("has_sum"), contains("has_pub"),
-         contains("days_cd"),
-         cluster_completion_date, summary_results_date, cluster_results_search_end_date,
-         everything())
-
-km_sumres |> 
-  visualize_iv_km()
-
-qa_km_pub <- km_pub |> 
-  filter(days_cd_to_publication < 0) |> 
-  count(earliest_pub_type, sort = TRUE)
-
-km_sumres |> 
-  count(is.na(days_cd_to_cluster_summary), has_sumres)
-
-qa_km_sumres <- km_sumres |> 
-  filter(is.na(days_cd_to_cluster_summary), has_sumres)
-
-qa_followup <- combined_data_enriched |> 
-  filter(is.infinite(days_cd_to_cluster_summary)) |> 
-  select(trial_id, crossreg_id, contains("followup"),
-         contains("has_sum"), contains("has_pub"),
-         contains("days_cd"),
-         cluster_completion_date, 
-         cluster_summary_results_followup_date,
-         summary_results_date, cluster_results_search_end_date)
-qa_followup |> 
-  filter(str_detect(crossreg_id, "DRKS")) |> 
-  group_by(has_sumres) |> 
-  slice_sample(n = 5)
-
-## any result
-### some trials with results are missing sumres date because
-### it could not be determined 
-
-km_any <- combined_data_trial_level |> 
-  rowwise() |> 
-  mutate(days_cd_to_result_censored = 
-           case_when(
-             has_sumres | has_pub ~ min(days_cd_to_cluster_summary,
-                                       days_cd_to_publication,
-                                       na.rm = TRUE),
-             !is.na(results_followup_sumres) |
-               !is.na(results_followup_pub) ~
-               min(results_followup_sumres, results_followup_pub,
-                                                  na.rm = TRUE),
-             .default = NA
-             
-           ),
-         pre_completion_any_flag = (has_sumres == TRUE | has_pub == TRUE) &
-           days_cd_to_result_censored < 0,
-         # the following was always FALSE, so drop in future
-         negative_censor_time_any_flag = has_sumres == FALSE & has_pub == FALSE &
-           days_cd_to_result_censored < 0,
-         days_cd_to_result_censored = case_when(
-           is.infinite(days_cd_to_result_censored) ~ NA,
-           days_cd_to_result_censored < 0 ~ 0,
-           .default = days_cd_to_result_censored),
-         # days_cd_to_result_censored = case_when(
-         #   days_cd_to_result_censored < 0 ~ 0,
-         #   is.infinite(days_cd_to_result_censored) ~ NA,
-         #   .default = days_cd_to_result_censored),
-  has_results = has_sumres | has_pub) |> 
-  ungroup() |> 
-  select(trial_id, crossreg_id, 
-         pre_completion_any_flag,
-         negative_censor_time_any_flag,
-         days_cd_to_result_censored, contains("days_cd"),
-         has_results, has_sumres, has_pub, contains("followup"),
-         everything())
-km_any |> 
-  visualize_iv_km()
-
-qa_any <- km_any |> 
-  filter(is.na(days_cd_to_result_censored))
-
-count(combined_data_enriched, has_sumres)
-count(combined_data_enriched, has_pub)
+#   count(has_pub, review_has_pub)
+# 
+# km_pub |> 
+#   # filter(status %in% c("Completed", "Ongoing")) |> 
+#   visualize_iv_km() 
+# 
+# # prop no results
+# km_pub |> 
+#   count(has_results) |> 
+#   mutate(prop = n / sum(n))
+# 
+# 
+# km_sumres <- combined_data_trial_level |> 
+#   mutate(
+#     days_cd_to_result_censored = if_else(
+#     has_sumres, days_cd_to_cluster_summary,
+#     results_followup_sumres
+#   ),
+#   days_cd_to_result_censored = if_else(days_cd_to_result_censored < 0,
+#                                        0, days_cd_to_result_censored),
+#          has_results = has_sumres
+#   ) |> 
+#   select(trial_id, crossreg_id,
+#          contains("followup"),
+#          is_sumres_manual,
+#          contains("has_sum"), contains("has_pub"),
+#          contains("days_cd"),
+#          cluster_completion_date, summary_results_date, cluster_results_search_end_date,
+#          everything())
+# 
+# km_sumres |> 
+#   visualize_iv_km()
+# 
+# qa_km_pub <- km_pub |> 
+#   filter(days_cd_to_publication < 0) |> 
+#   count(earliest_pub_type, sort = TRUE)
+# 
+# km_sumres |> 
+#   count(is.na(days_cd_to_cluster_summary), has_sumres)
+# 
+# qa_km_sumres <- km_sumres |> 
+#   filter(is.na(days_cd_to_cluster_summary), has_sumres)
+# 
+# qa_followup <- combined_data_enriched |> 
+#   filter(is.infinite(days_cd_to_cluster_summary)) |> 
+#   select(trial_id, crossreg_id, contains("followup"),
+#          contains("has_sum"), contains("has_pub"),
+#          contains("days_cd"),
+#          cluster_completion_date, 
+#          cluster_summary_results_followup_date,
+#          summary_results_date, cluster_results_search_end_date)
+# qa_followup |> 
+#   filter(str_detect(crossreg_id, "DRKS")) |> 
+#   group_by(has_sumres) |> 
+#   slice_sample(n = 5)
 
 
-# prop no results
-km_any |> 
-  count(has_results) |> 
-  mutate(prop = n / sum(n))
+count(analysis_results, has_sumres)
+count(analysis_results, has_pub)
+
+
+# # prop no results
+# km_any |> 
+#   count(has_results) |> 
+#   mutate(prop = n / sum(n))
 
 ### prospective registration
 combined_data_trial_level |> 
@@ -703,8 +652,6 @@ combined_data_trial_level |>
   summarise(total = sum(n),
             perc = round(n [has_prospective == TRUE] / total, 2) * 100
   )
-
-### Comparison of 2-year reporting rate with published data from the previous IntoValue studies (trials associated with German UMC completed between 2009 and 2017, (1,2)). We will compare 2-year reporting rates (summary results only, publication only, either route) using chi-squared tests. This analysis will be limited to trials affiliated with a German UMC as primary sponsor, responsible party, and/or host institution of the principal investigator (see “Role B” below), which was also the focus of the previous IntoValue studies. 
 
 
 # Linking of eligible results publications in the registry: 
@@ -822,7 +769,6 @@ combined_data_trial_level |> select(contains("date")) |> names()
 
 combined_data_trial_level |> count(completion_date_type)
 
-
 # role <- "umc_resp_party"
 # 
 # qa_any_filter <- combined_data_trial_level |> 
@@ -839,8 +785,6 @@ combined_data_trial_level |> count(completion_date_type)
 #          has_summary_results_5y, has_publication_5y, days_cd_to_publication,
 #          days_cd_to_summary, results_followup_pub,
 #          results_followup_sumres, has_followup_pub_5y, has_followup_sumres_5y)
-
-
 
 qa_umc_cluster <- combined_data_enriched |> 
   filter(umc_sponsor != umc | is.na(umc_sponsor)) |> 
@@ -928,6 +872,8 @@ combined_data_enriched |>
 # comparison with IV2 dataset
 ###########
 
+### effect of DRKS sumres Unsure removed, actual comparison with IV1-2 in 
+### index.qmd
 combined_data_enriched_iv2_comparator <- combined_data_filtered |> 
   mutate(start_date = NA_Date_,
          start_date_type = NA_character_,
@@ -993,8 +939,11 @@ combined_data_enriched_iv2_comparator <- combined_data_filtered |>
     # .default = duration_days(cluster_completion_date, cluster_summary_results_followup_date)
     
     is_followup_2y_sumres = results_followup_sumres >= 365*2,
+    is_followup_5y_sumres = results_followup_sumres >= 365*5,
 
+    is_summary_results_1y = days_cd_to_registry_summary < 365*1,
     is_summary_results_2y = days_cd_to_registry_summary < 365*2,
+    is_summary_results_5y = days_cd_to_registry_summary < 365*5,
 
     
     # Using end of search period for reporting as publication
@@ -1002,8 +951,10 @@ combined_data_enriched_iv2_comparator <- combined_data_filtered |>
                                          cluster_results_search_end_date),
     
     is_followup_2y_pub = results_followup_pub >= 365*2,
+    is_followup_5y_pub = results_followup_pub >= 365*5,
     
     is_publication_2y = days_cd_to_publication < 365*2,
+    is_publication_5y = days_cd_to_publication < 365*5,
     across(contains("is_summary_results_"),
            \(x) if_else(is.na(x), FALSE, x)) # consider this for survival analysis
   ) |> 
@@ -1013,20 +964,35 @@ combined_data_enriched_iv2_comparator <- combined_data_filtered |>
          umc = deduplicate_collapsed(umc),
          has_sumres = any(is_sumres_combined, na.rm = TRUE),
          has_sumres_all = all(is_sumres_combined),
+         has_summary_results_1y = any(is_summary_results_1y,
+                                      na.rm = TRUE),
          has_summary_results_2y = any(is_summary_results_2y,
                                       na.rm = TRUE),
+         has_summary_results_5y = any(is_summary_results_5y,
+                                      na.rm = TRUE),
+         has_followup_sumres_5y = any(is_followup_5y_sumres,
+                                      na.rm = TRUE),
+         has_sumres_all_1y = all(is_summary_results_1y, na.rm = TRUE),
          has_sumres_all_2y = all(is_summary_results_2y, na.rm = TRUE),
-         pre_completion_summary_flag = has_sumres == TRUE & days_cd_to_cluster_summary < 0,
+         has_sumres_all_5y = all(is_summary_results_5y, na.rm = TRUE),
+         has_followup_sumres_all_5y = all(is_followup_5y_sumres, na.rm = TRUE),
+         pre_completion_summary_flag = has_sumres == TRUE & days_cd_to_registry_summary < 0,
+         has_pre_completion_summary_flag = any(pre_completion_summary_flag, na.rm = TRUE),
          negative_censor_time_sumres_flag = has_sumres == FALSE & results_followup_sumres < 0,
-         # sumres_pre_completion_class = case_when(
-         #   pre_completion_summary_flag == TRUE & ~ "before index completion date but on/after another registry completion date",
-         #   pre_completion_summary_flag == TRUE ~ "before index completion date but on/after another registry completion date",
-         #   
-         #   .default = NA_character_
-         # ),
+         sumres_pre_completion_class = case_when(
+           has_pre_completion_summary_flag == TRUE & any(days_cd_to_registry_summary > 0, na.rm = TRUE) ~ 
+             "before index completion date but on/after another registry completion date",
+           has_pre_completion_summary_flag == TRUE & all(days_cd_to_registry_summary < 0, na.rm = TRUE) ~ 
+             "before all available completion dates",
+           .default = NA_character_
+         ),
          has_pub = any(!is.na(earliest_pub_date) & !is.infinite(earliest_pub_date)),
          has_publication_2y = any(is_publication_2y,
                                   na.rm = TRUE),
+         has_publication_5y = any(is_publication_5y,
+                                  na.rm = TRUE),
+         has_followup_pub_5y = any(is_followup_5y_pub,
+                                   na.rm = TRUE),
          pre_completion_publication_flag = has_pub == TRUE & days_cd_to_publication < 0,
          negative_censor_time_publication_flag = has_pub == FALSE & results_followup_pub < 0,
          has_prospective = any(is_prospective, na.rm = TRUE),
@@ -1038,6 +1004,9 @@ combined_data_enriched_iv2_comparator <- combined_data_filtered |>
   ) |> 
   ungroup()
 
+### figure out the has_summary_results_2y (too low all of a sudden!)
+combined_data_enriched_iv2_comparator |> 
+  write_csv(here("data", "processed", "iv2_comparator.csv"))
 
 combined_data_enriched_iv2_comparator |> 
   count(has_summary_results_2y) |> 
@@ -1062,3 +1031,40 @@ qa_is_sumres_iv2_comparator <- combined_data_enriched_iv2_comparator |>
 # websearch contribution test
 #    Contribution of Google search in identifying the earliest publication: Among trials with an identified eligible results publication (and not requiring correction during data review), we will report the number and proportion for which the Google search contributed to identifying an earlier eligible results publication than would otherwise have been identified based on registry-linked publications alone, either in the first registry record reviewed or during review of subsequent registry records within cross-registered clusters. 
 
+analysis_results |> 
+  names()
+
+tibble(variable = names(analysis_results)) |> 
+  mutate(keep = c(rep(TRUE, 3), FALSE, TRUE, # 1-5
+                  FALSE, FALSE, rep(TRUE, 3), # 6-10
+                  rep(FALSE, 5), # 11-15
+                  rep(TRUE, 5), # 16-20
+                  rep(FALSE, 5), # 21-25
+                  rep(FALSE, 5), # 26-30
+                  rep(FALSE, 3), TRUE, FALSE, # 31-35
+                  rep(FALSE, 5), # 36-40
+                  FALSE, rep(TRUE, 3), FALSE, # 41-45
+                  FALSE, rep(TRUE, 4), # 46-50
+                  TRUE, TRUE, rep(FALSE, 3), # 51-55
+                  rep(FALSE, 3), TRUE, TRUE, # 56-60
+                  TRUE, rep(FALSE, 3), TRUE, # 61-65
+                  TRUE, rep(FALSE, 3), TRUE, # 66-70
+                  rep(FALSE, 3), TRUE, TRUE, # 71-75
+                  TRUE, TRUE, FALSE, FALSE, TRUE, # 76-80
+                  rep(TRUE, 5), # 81-85
+                  rep(TRUE, 5), # 86-90
+                  rep(TRUE, 5), # 91-95
+                  rep(TRUE, 5), # 96-100
+                  rep(TRUE, 5), # 101-105
+                  rep(TRUE, 2), rep(FALSE, 3), # 106-110
+                  FALSE, rep(TRUE, 4), # 111-115
+                  FALSE, FALSE, TRUE, FALSE, FALSE, # 116-120
+                  TRUE, TRUE, rep(FALSE, 3), # 121-125
+                  TRUE, FALSE # 126-127
+                  ))
+
+
+# from all status, keep just status (which is the newest, cleanest one)
+qa_names <- 
+analysis_results |> 
+  select(contains("_id"), contains("estimated"))

@@ -288,3 +288,22 @@ combined_data_enriched |>
          start_date_type) |> 
   summarizor(by = "start_date_type") |> 
   flextable()
+
+missing_dates_dois <- qa_iv_old_md |> 
+  filter(is.na(publication_date)) |> 
+  pull(doi)
+
+# missing_dates_dois <- missing_dates |> 
+#   filter_out(is.na(doi)) |> 
+#   pull(doi)
+# 
+oa_dates <- openalexR::oa_fetch(doi = missing_dates_dois,
+                     entity = "works",
+                     # mailto = Sys.getenv("EMAIL"),
+                     verbose = TRUE)
+
+doi_dates <- doi_dates |> 
+  bind_rows(oa_dates)
+
+# doi_dates |>
+#   write_rds(here("data", "raw", "openalex_pubdates.rds"))

@@ -1,0 +1,269 @@
+---
+title: "figs_and_tables"
+format: html
+---
+
+```{r}
+#| include: false
+#| echo: false
+
+library(tidyverse)
+library(here)
+library(readxl)
+# library(flowchart)
+# library(pakret)
+# library(flextable)
+library(glue)
+# library(webshot)
+library(skimr)
+
+source(here("scripts", "utils.R"))
+
+analysis_results <- read_csv(here("data", "processed", "analysis_results.csv"))
+  
+### trial level results
+combined_data_trial_level <- analysis_results |> 
+  filter(is_index_reg == TRUE) |> 
+  mutate(across(contains("days_cd_to_"),
+                \(x) if_else(is.infinite(x),
+                             NA, x)))
+
+
+visualize_iv_km <- function(trials) {
+  tidycmprsk::cuminc(survival::Surv(days_cd_to_result_censored, as.factor(has_results)) ~ 1, trials) |>
+    ggsurvfit::ggcuminc() +
+    ggsurvfit::add_censor_mark() +
+    ggsurvfit::add_confidence_interval() +
+    ggsurvfit::add_quantile(linetype = 5) +
+    ggplot2::annotate("label", x = 10, y = 0.5, label = "50%", fill = "white") +
+    ggsurvfit::add_quantile(0.2, linetype = 5) +
+    ggsurvfit::add_quantile(x = 365, linetype = 3) +
+    ggplot2::annotate("label", x = 10, y = 0.2, label = "20%", fill = "white") +
+    ggplot2::annotate("label", x = 365, y = 0, label = "1 year", fill = "white") +
+    
+    ggsurvfit::add_quantile(x = 2*365, linetype = 3) +
+    ggplot2::annotate("label", x = 2*365, y = 0, label = "2 years", fill = "white") +
+    
+    ggsurvfit::add_quantile(x = 5*365, linetype = 3) +
+    ggplot2::annotate("label", x = 5*365, y = 0, label = "5 years", fill = "white") +
+    
+    ggsurvfit::add_risktable(risktable_stats = c("cum.event", "n.risk", "cum.censor")) +
+    ggsurvfit::scale_ggsurvfit(
+      x_scales=list(
+        breaks = scales::breaks_width(200),
+        expand = c(0.023, 0) # Create space for x axis text
+      ),
+      y_scales = list(limits = c(0, 1))
+    ) +
+    labs(x = "Time in days")
+}
+
+```
+
+# Kaplan-Meier survival plots
+
+```{r}
+#| label: fig-kmpubs
+#| fig-cap: Kaplan-Meier curve showing the percentage of unpublished trials over time. A trial was counted as published if a results publication was found for at least one of the three possible trial registrations (EUCTR, DRKS, ClinicalTrials.gov).
+
+km_pub <- combined_data_trial_level |> 
+  mutate(days_cd_to_result_censored = if_else(
+    has_pub & earliest_pub_date <= cluster_results_search_end_date,
+    days_cd_to_publication,
+    results_followup_pub
+  ),
+  days_cd_to_result_censored = if_else(days_cd_to_result_censored < 0,
+                                       0, days_cd_to_result_censored),
+         has_results = has_pub) |> 
+  select(trial_id, crossreg_id, 
+         has_pub,
+         contains("days_cd"), contains("followup"),
+         contains("has_sum"), contains("has_pub"),
+         earliest_pub_date,
+         cluster_completion_date, summary_results_date, cluster_results_search_end_date,
+         everything())
+
+km_pub |>
+  count(is.na(days_cd_to_result_censored),
+                has_pub)
+
+km_pub |> 
+  count(has_pub, review_has_pub)
+
+
+# prop no results
+km_pub |> 
+  count(has_results) |> 
+  mutate(prop = n / sum(n))
+
+
+qa_km_pub <- km_pub |> 
+  filter(days_cd_to_publication < 0) |> 
+  count(earliest_pub_type, sort = TRUE)
+
+km_pub |> 
+  # filter(status %in% c("Completed", "Ongoing")) |> 
+  visualize_iv_km() 
+
+
+```
+
+```{r}
+#| label: fig-kmsumres
+#| fig-cap: Kaplan-Meier curve showing the percentage of unreported trials over time. A trial was counted as reported if summary reports were uploaded on at least one of the three registries (EUCTR, DRKS, ClinicalTrials.gov).
+
+
+km_sumres <- combined_data_trial_level |> 
+  mutate(
+    days_cd_to_result_censored = if_else(
+    has_sumres, days_cd_to_cluster_summary,
+    results_followup_sumres
+  ),
+  days_cd_to_result_censored = if_else(days_cd_to_result_censored < 0,
+                                       0, days_cd_to_result_censored),
+         has_results = has_sumres
+  ) |> 
+  select(trial_id, crossreg_id,
+         contains("followup"),
+         is_sumres_manual,
+         contains("has_sum"), contains("has_pub"),
+         contains("days_cd"),
+         cluster_completion_date, summary_results_date, cluster_results_search_end_date,
+         everything())
+
+km_sumres |> 
+  count(is.na(days_cd_to_cluster_summary), has_sumres)
+
+qa_km_sumres <- km_sumres |> 
+  filter(is.na(days_cd_to_cluster_summary), has_sumres)
+
+km_sumres |> 
+  visualize_iv_km()
+
+```
+
+```{r}
+#| label: fig-kmany
+#| fig-cap: Kaplan-Meier curve showing the percentage of unpublished trials over time. A trial was counted as published if either a journal publication or a summary reports were foun for at least one of the three registries (EUCTR, DRKS, ClinicalTrials.gov).
+
+## any result
+### some trials with results are missing sumres date because
+### it could not be determined 
+
+km_any <- combined_data_trial_level |> 
+  rowwise() |> 
+  mutate(days_cd_to_result_censored = 
+           case_when(
+             has_sumres | has_pub ~ min(days_cd_to_cluster_summary,
+                                       days_cd_to_publication,
+                                       na.rm = TRUE),
+             !is.na(results_followup_sumres) |
+               !is.na(results_followup_pub) ~
+               min(results_followup_sumres, results_followup_pub,
+                                                  na.rm = TRUE),
+             .default = NA
+             
+           ),
+         pre_completion_any_flag = (has_sumres == TRUE | has_pub == TRUE) &
+           days_cd_to_result_censored < 0,
+         # the following was always FALSE, so drop in future
+         negative_censor_time_any_flag = has_sumres == FALSE & has_pub == FALSE &
+           days_cd_to_result_censored < 0,
+         days_cd_to_result_censored = case_when(
+           is.infinite(days_cd_to_result_censored) ~ NA,
+           days_cd_to_result_censored < 0 ~ 0,
+           .default = days_cd_to_result_censored),
+         # days_cd_to_result_censored = case_when(
+         #   days_cd_to_result_censored < 0 ~ 0,
+         #   is.infinite(days_cd_to_result_censored) ~ NA,
+         #   .default = days_cd_to_result_censored),
+  has_results = has_sumres | has_pub) |> 
+  ungroup() |> 
+  select(trial_id, crossreg_id, 
+         pre_completion_any_flag,
+         negative_censor_time_any_flag,
+         days_cd_to_result_censored, contains("days_cd"),
+         has_results, has_sumres, has_pub, contains("followup"),
+         everything())
+
+qa_any <- km_any |> 
+  filter(is.na(days_cd_to_result_censored))
+
+# prop no results
+km_any |> 
+  count(has_results) |> 
+  mutate(prop = n / sum(n))
+
+
+km_any |> 
+  visualize_iv_km()
+
+```
+
+# IV1-2 cleaning
+
+```{r}
+
+iv_old <- read_csv(here("data", "processed", "ct-dashboard-intovalue-all.csv")) |> 
+  mutate(has_pubiv3 = publication_type %in% c("abstract", "journal publication"),
+         doi = case_when(
+    id == "NCT01729507" ~ "10.1016/j.clinph.2013.04.062",
+    id == "NCT00839059" ~ "10.1182/blood.V116.21.3297.3297",
+    .default = doi
+  )) 
+
+iv_old_missing_dates <- iv_old |> 
+  filter(publication_type == "abstract",
+         is.na(publication_date)) |> 
+  select(id, doi) 
+
+oa_dates <- readRDS(here("data", "raw", "openalex_pubdates.rds")) |> 
+  group_by(doi) |> 
+  summarise(publication_date = max(publication_date)) |> 
+  ungroup()
+
+missing_dates <- oa_dates |> 
+  select(doi, publication_date) |> 
+  mutate(doi = tolower(doi) |>
+           stringr::str_remove("https://.*doi.org/") |>
+           utils::URLdecode()) |> 
+  select(doi, publication_date)
+
+iv_old_updated <- iv_old |> 
+  mutate(doi = tolower(doi)) |> 
+  rows_upsert(missing_dates, by = "doi") |> 
+  mutate(publication_date = case_when(
+    id == "NCT01200472" ~ ymd("2014-11-14"),
+    id == "NCT01247831" ~ ymd("2012-03-01"),
+    id == "NCT02156791" ~ ymd("2014-09-01"),
+    id == "DRKS00003210" ~ ymd("2010-06-16"),
+    id == "NCT01184586" ~ ymd("2012-10-09"),
+    id == "NCT01185951" ~ ymd("2011-05-20"),
+    id == "NCT00488124" ~ ymd("2012-06-23"),
+    .default = publication_date
+  ))
+
+iv_old_updated |>
+  mutate(days_cd_to_publication = duration_days(completion_date, publication_date),
+         is_publication_2y = days_cd_to_publication < 365*2 & has_pubiv3,
+         is_publication_5y = days_cd_to_publication < 365*5 & has_pubiv3) |> 
+  rowwise() |> 
+  mutate(has_any = has_summary_results | has_pubiv3,
+         is_any_pub_2y = any(is_summary_results_2y , is_publication_2y, na.rm = TRUE),
+         is_any_pub_5y = any(is_summary_results_5y, is_publication_5y, na.rm = TRUE),
+         # this is equivalent to taking the earlier of the two followup dates
+         has_followup_any_5y = has_followup_5y_pub & has_followup_5y_sumres) |> 
+  ungroup() |> 
+  write_csv(here("data", "processed",
+                 "iv1_2_clean.csv"))
+
+```
+
+# Summary Results Reporting
+
+```{r}
+
+# reproduce previous iv results
+
+
+```
