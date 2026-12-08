@@ -119,7 +119,8 @@ report_wilson_ci <- function(tib = NULL, num, denom, conf.level = 0.95, modified
 analysis_results <- read_csv(here("data", "processed", "analysis_results.csv"))
 iv2_comparator <- read_csv(here("data", "processed", "iv2_comparator.csv"))
 ### TODO: use comparator instead of analysis_results, for better comparison
-index_regs <- iv2_comparator |> 
+index_regs <- iv2_comparator |>
+# index_regs <- analysis_results |> 
   filter(is_index_reg == TRUE)
 
 # extract numerator and denominator for a given variable
@@ -234,7 +235,9 @@ any_5y_iv2 <- iv2 |>
 timeline <- tibble(sumres_2y = c(sumres_2y_iv1$prop,
                                  sumres_2y_iv2$prop,
                                  sumres_2y$prop),
-                   sumres_5y = c(sumres_5y_iv1$prop, sumres_5y_iv2$prop, sumres_5y$prop),
+                   sumres_5y = c(sumres_5y_iv1$prop,
+                                 sumres_5y_iv2$prop,
+                                 sumres_5y$prop),
                    pubs_2y = c(pubs_2y_iv1$prop,
                                pubs_2y_iv2$prop,
                                pubs_2y$prop),

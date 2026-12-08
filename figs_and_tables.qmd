@@ -231,7 +231,7 @@ missing_dates <- oa_dates |>
 
 iv_old_updated <- iv_old |> 
   mutate(doi = tolower(doi)) |> 
-  rows_upsert(missing_dates, by = "doi") |> 
+  rows_update(missing_dates, by = "doi", unmatched = "ignore") |> 
   mutate(publication_date = case_when(
     id == "NCT01200472" ~ ymd("2014-11-14"),
     id == "NCT01247831" ~ ymd("2012-03-01"),
@@ -256,7 +256,6 @@ iv_old_updated |>
   ungroup() |> 
   write_csv(here("data", "processed",
                  "iv1_2_clean.csv"))
-
 ```
 
 # Summary Results Reporting

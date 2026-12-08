@@ -495,7 +495,7 @@ combined_data_trial_level  |>
   count(registry, is_prospective)
 
 combined_data_trial_level  |> 
-  count(registry, has_sumres) ### check if this makes sense
+  count(registry, has_sumres)
 
 combined_data_trial_level  |> 
   count(registry, is_crossreg, has_sumres)
@@ -840,7 +840,7 @@ qa_status |>
   write_csv(here("data", "processed", "qa_status.csv"))
 
 qa_status |>
-  filter(has_discrepant_status == TRUE) |> 
+  # filter(has_discrepant_status == TRUE) |> 
   count(cluster_status, cluster_status_old, sort = TRUE)
 
 
@@ -901,6 +901,10 @@ combined_data_enriched_iv2_comparator <- combined_data_filtered |>
     results_search_end_date, # date of the original publication search
     registry_query_date # date of the second drks sumres review
   ), 
+  is_crossreg_wo_euctr = str_detect(crossreg_id, "DRKS") &
+    str_detect(crossreg_id, "NCT"),
+  is_index_reg = if_else(is_crossreg_wo_euctr == FALSE, TRUE,
+                         if_else(registry == "ClinicalTrials.gov", TRUE, FALSE)),
   cluster_summary_results_followup_date = min(summary_results_followup_date, na.rm = TRUE),
   cluster_summary_results_date = min(summary_results_date, na.rm = TRUE),
   earliest_pub_date = min(earliest_pub_date, na.rm = TRUE),
@@ -941,9 +945,9 @@ combined_data_enriched_iv2_comparator <- combined_data_filtered |>
     is_followup_2y_sumres = results_followup_sumres >= 365*2,
     is_followup_5y_sumres = results_followup_sumres >= 365*5,
 
-    is_summary_results_1y = days_cd_to_registry_summary < 365*1,
-    is_summary_results_2y = days_cd_to_registry_summary < 365*2,
-    is_summary_results_5y = days_cd_to_registry_summary < 365*5,
+    is_summary_results_1y = days_cd_to_registry_summary < 365*1 & is_sumres_combined,
+    is_summary_results_2y = days_cd_to_registry_summary < 365*2 & is_sumres_combined,
+    is_summary_results_5y = days_cd_to_registry_summary < 365*5 & is_sumres_combined,
 
     
     # Using end of search period for reporting as publication
@@ -1003,13 +1007,39 @@ combined_data_enriched_iv2_comparator <- combined_data_filtered |>
          has_commercial = any(str_detect(primary_sponsor, "^Comm"), na.rm = TRUE)
   ) |> 
   ungroup()
+count(combined_data_enriched, registry, has_sumres)
+count(combined_data_enriched_iv2_comparator, registry, has_sumres)
 
+count(combined_data_enriched |> filter(is_index_reg),
+      registry, has_sumres)
+count(combined_data_enriched_iv2_comparator  |> filter(is_index_reg),
+      registry, has_sumres)
+
+
+count(combined_data_enriched, registry, is_sumres_combined)
+count(combined_data_enriched_iv2_comparator, registry, is_sumres_combined)
+
+count(combined_data_enriched |> filter(is_index_reg),
+      registry, is_sumres_combined)
+count(combined_data_enriched_iv2_comparator |> filter(is_index_reg),
+      registry, is_sumres_combined)
+
+
+previously_sumres <- combined_data_enriched |> 
+  filter(has_sumres)
+sumres_changed <- combined_data_enriched_iv2_comparator |> 
+  filter(has_sumres == FALSE, trial_id %in% previously_sumres$trial_id) |> 
+  select(trial_id, crossreg_id, contains("summ"), everything())
 ### figure out the has_summary_results_2y (too low all of a sudden!)
 combined_data_enriched_iv2_comparator |> 
   write_csv(here("data", "processed", "iv2_comparator.csv"))
 
 combined_data_enriched_iv2_comparator |> 
   count(has_summary_results_2y) |> 
+  mutate(perc = n / sum(n) * 100)
+
+combined_data_enriched_iv2_comparator |> 
+  count(has_summary_results_5y) |> 
   mutate(perc = n / sum(n) * 100)
 
 # combined_data_enriched_iv2_comparator |> 
@@ -1026,7 +1056,7 @@ combined_data_enriched_iv2_comparator |>
   mutate(perc = n / sum(n) * 100)
 
 qa_is_sumres_iv2_comparator <- combined_data_enriched_iv2_comparator |> 
-  select(trial_id, crossreg_id, contains("is_s"), everything())
+  select(trial_id, crossreg_id, contains("is_s"), contains("has_su"), everything())
 
 # websearch contribution test
 #    Contribution of Google search in identifying the earliest publication: Among trials with an identified eligible results publication (and not requiring correction during data review), we will report the number and proportion for which the Google search contributed to identifying an earlier eligible results publication than would otherwise have been identified based on registry-linked publications alone, either in the first registry record reviewed or during review of subsequent registry records within cross-registered clusters. 
@@ -1061,7 +1091,8 @@ tibble(variable = names(analysis_results)) |>
                   FALSE, FALSE, TRUE, FALSE, FALSE, # 116-120
                   TRUE, TRUE, rep(FALSE, 3), # 121-125
                   TRUE, FALSE # 126-127
-                  ))
+                  )) |> 
+  write_csv(here("data", "qc", "variables_to_keep.csv"))
 
 
 # from all status, keep just status (which is the newest, cleanest one)
